@@ -4,12 +4,10 @@ import { useState, useEffect } from "react";
 import { attendanceRepository, NotificationsSettings } from "@/lib/attendanceRepository";
 
 interface TabNotificationsProps {
-  uniqueDepartments: string[];
   setStatusMessage: (msg: string | null) => void;
 }
 
 export default function TabNotifications({
-  uniqueDepartments,
   setStatusMessage,
 }: TabNotificationsProps) {
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -83,17 +81,6 @@ export default function TabNotifications({
     };
     loadSettings();
   }, []);
-
-  const handleRoomIdChange = (teamName: string, value: string) => {
-    const cleanValue = value.replace(/\D/g, "").slice(0, 6);
-    setSettings((prev) => ({
-      ...prev,
-      teamRoomIds: {
-        ...prev.teamRoomIds,
-        [teamName]: cleanValue,
-      },
-    }));
-  };
 
   const handleInsertUrl = (
     key: "unverifiedReminder" | "midSubmissionReminder" | "monthEndSubmissionReminder" | "missingEndWorkReminder" | "manualReminder",
@@ -592,39 +579,6 @@ export default function TabNotifications({
             placeholder="通知メッセージを入力してください"
           />
         </div>
-      </div>
-
-      {/* ⑥ チーム別 MEMBERS ルームID設定 */}
-      <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm space-y-4">
-        <div className="border-b border-gray-100 pb-3">
-          <h4 className="text-sm font-bold text-gray-800">⑥ チーム別 MEMBERS グループチャット ルームID設定</h4>
-          <p className="text-[11px] text-gray-400">
-            登録されている各チームのMEMBERSグループチャットの「6桁のルームID」を入力してください。
-          </p>
-        </div>
-
-        {uniqueDepartments.length === 0 ? (
-          <p className="text-gray-400 text-center py-4 font-bold">登録されている所属チームがありません。</p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-            {uniqueDepartments.map((dept) => (
-              <div key={dept} className="flex items-center justify-between bg-gray-50 p-3 rounded-xl border border-gray-100">
-                <span className="font-bold text-gray-700 text-xs truncate max-w-[180px]">{dept}</span>
-                <div className="flex items-center space-x-2">
-                  <span className="text-gray-400 text-[10px] font-bold">ルームID:</span>
-                  <input
-                    type="text"
-                    maxLength={6}
-                    placeholder="123456"
-                    value={settings.teamRoomIds[dept] || ""}
-                    onChange={(e) => handleRoomIdChange(dept, e.target.value)}
-                    className="w-24 border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white text-gray-800 font-mono font-bold text-xs text-center focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* 画面右下に常に追従するフローティング保存ボタン */}

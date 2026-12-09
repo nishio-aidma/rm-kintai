@@ -635,7 +635,6 @@ export default function AdminPage() {
 
         {userRole === "owner" && activeTab === "notifications" && (
           <TabNotifications 
-            uniqueDepartments={uniqueDepartments} 
             setStatusMessage={setStatusMessage} 
           />
         )}

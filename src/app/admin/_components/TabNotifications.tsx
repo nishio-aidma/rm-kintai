@@ -156,7 +156,7 @@ export default function TabNotifications({
           <span>🔔 MEMBERS チャットリマインド通知設定</span>
         </h3>
         <p className="text-gray-400 text-xs">
-          社内チャットツールへの自動催促メッセージや、チーム別ルームIDを設定します。<br/>
+          社内チャットツールへの自動催促メッセージを設定します。<br/>
           ※変更後は画面右下の「保存する」ボタンを押してください。
         </p>
       </div>

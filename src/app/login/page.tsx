@@ -116,6 +116,9 @@ export default function LoginPage() {
             className="h-20 w-auto mb-3"
           />
           <p className="text-gray-400 font-medium">ダコック 業務管理システム</p>
+          <p className="text-gray-500 font-medium mt-3 leading-relaxed">
+            アサインシステムに登録されている苗字・名前・メールアドレスを入力してください。
+          </p>
         </div>
 
         {errorMessage && (

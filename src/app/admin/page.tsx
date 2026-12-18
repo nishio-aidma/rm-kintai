@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { attendanceRepository, MemberInfo, AccountRequest } from "@/lib/attendanceRepository";
 
@@ -25,6 +25,8 @@ interface AdminAttendanceRecord {
   breakMinutes: number;
   workHours: number;
   submitted: boolean;
+  verified?: boolean;
+  leaderVerified?: boolean;
 }
 
 function splitCSVLine(line: string): string[] {
@@ -63,6 +65,7 @@ export default function AdminPage() {
   const [members, setMembers] = useState<MemberInfo[]>([]);
   
   const [accountRequests, setAccountRequests] = useState<AccountRequest[]>([]);
+  const [departmentMaster, setDepartmentMaster] = useState<string[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
@@ -73,6 +76,10 @@ export default function AdminPage() {
   });
 
   const [filterEmail, setFilterEmail] = useState<string>("all");
+  const [memberSearchText, setMemberSearchText] = useState<string>("");
+  const [isMemberDropdownOpen, setIsMemberDropdownOpen] = useState<boolean>(false);
+  const [highlightedMemberIndex, setHighlightedMemberIndex] = useState<number>(-1);
+  const memberFilterRef = useRef<HTMLDivElement>(null);
 
   const [statusFilter, setStatusFilter] = useState<"all" | "submitted" | "unsubmitted">("all");
   const [viewMode, setViewMode] = useState<"user" | "department">("user");
@@ -107,17 +114,25 @@ export default function AdminPage() {
     return options.reverse();
   };
 
+  const handleLeaderVerifiedChange = (id: string, leaderVerified: boolean) => {
+    setAttendanceRecords((prev) =>
+      prev.map((record) => (record.id === id ? { ...record, leaderVerified } : record))
+    );
+  };
+
   const loadAllData = async () => {
     try {
-      const [allRecords, allMembers, allRequests, settings] = await Promise.all([
+      const [allRecords, allMembers, allRequests, settings, departments] = await Promise.all([
         attendanceRepository.getAllRecordsForAdmin(),
         attendanceRepository.getAllMembers(),
         attendanceRepository.getAccountRequests(),
-        attendanceRepository.getDashboardSettings()
+        attendanceRepository.getDashboardSettings(),
+        attendanceRepository.getCustomDepartments()
       ]);
       setAttendanceRecords(allRecords);
       setMembers(allMembers);
       setAccountRequests(allRequests);
+      setDepartmentMaster(departments);
 
       if (settings && settings.adminAllowedTabs) {
         setAdminAllowedTabs(settings.adminAllowedTabs);
@@ -195,12 +210,57 @@ export default function AdminPage() {
     };
   };
 
-  const uniqueDepartments = Array.from(
-    new Set([
-      ...members.map(m => m.department).filter(Boolean),
-      ...attendanceRecords.map(r => getMemberMeta(r.email).department).filter(Boolean)
-    ])
-  );
+  const handleAddDepartment = async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (departmentMaster.includes(trimmed)) {
+      throw new Error("duplicate");
+    }
+    const previous = departmentMaster;
+    const next = [...departmentMaster, trimmed];
+    setDepartmentMaster(next);
+    try {
+      await attendanceRepository.saveCustomDepartments(next);
+      setStatusMessage(`「${trimmed}」を所属チームに追加しました。`);
+      setTimeout(() => setStatusMessage(null), 3000);
+    } catch (error) {
+      setDepartmentMaster(previous);
+      setStatusMessage("⚠️ エラー：チームの追加に失敗しました。");
+      setTimeout(() => setStatusMessage(null), 4000);
+      throw error;
+    }
+  };
+
+  const handleDeleteDepartment = async (name: string) => {
+    const previousDepartments = departmentMaster;
+    const previousMembers = members;
+    const next = departmentMaster.filter((department) => department !== name);
+    setDepartmentMaster(next);
+    setMembers((prev) => prev.map((member) => ({
+      ...member,
+      department: member.department === name ? "" : member.department,
+      leadingTeams: (member.leadingTeams || []).filter((team) => team !== name)
+    })));
+    if (filterDepartment === name) setFilterDepartment("all");
+    if (filterRecordDepartment === name) setFilterRecordDepartment("all");
+    try {
+      await attendanceRepository.saveCustomDepartments(next);
+      await attendanceRepository.clearDepartmentAssignments(name);
+      setStatusMessage(`「${name}」を削除し、所属の選択肢から外しました。`);
+      setTimeout(() => setStatusMessage(null), 3000);
+    } catch (error) {
+      setDepartmentMaster(previousDepartments);
+      setMembers(previousMembers);
+      setStatusMessage("⚠️ エラー：チームの削除に失敗しました。");
+      setTimeout(() => setStatusMessage(null), 4000);
+      throw error;
+    }
+  };
+
+  const departmentsForSelect = departmentMaster.filter((department) => {
+    if (userRole === "owner") return true;
+    return department === myDepartment;
+  });
 
   const handleSaveDepartment = async (email: string, selectedDept: string) => {
     try {
@@ -392,6 +452,45 @@ export default function AdminPage() {
     return m.department === myDepartment;
   });
 
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (memberFilterRef.current && !memberFilterRef.current.contains(event.target as Node)) {
+        setIsMemberDropdownOpen(false);
+        setHighlightedMemberIndex(-1);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const baseMembersForFilter = filterRecordDepartment === "all"
+    ? filteredMembers
+    : filteredMembers.filter(m => m.department === filterRecordDepartment);
+
+  const selectedMemberObj = filterEmail === "all"
+    ? null
+    : filteredMembers.find(m => m.email.trim().toLowerCase() === filterEmail.trim().toLowerCase()) || null;
+
+  const selectedMemberLabel = selectedMemberObj ? `${selectedMemberObj.name} (${selectedMemberObj.email})` : "";
+  const normalizedMemberQuery = memberSearchText.trim().toLowerCase();
+  const isShowingSelectedLabel = selectedMemberObj !== null && memberSearchText === selectedMemberLabel;
+
+  const memberSuggestions = (!normalizedMemberQuery || isShowingSelectedLabel)
+    ? baseMembersForFilter
+    : baseMembersForFilter.filter(m => {
+        const nameMatch = (m.name || "").toLowerCase().includes(normalizedMemberQuery);
+        const emailMatch = (m.email || "").toLowerCase().includes(normalizedMemberQuery);
+        const mgmtMatch = (m.managementNumber || "").toLowerCase().includes(normalizedMemberQuery);
+        return nameMatch || emailMatch || mgmtMatch;
+      });
+
+  const handleSelectMemberFilter = (email: string, label: string) => {
+    setFilterEmail(email);
+    setMemberSearchText(email === "all" ? "" : label);
+    setIsMemberDropdownOpen(false);
+    setHighlightedMemberIndex(-1);
+  };
+
   const filteredAttendanceRecords = attendanceRecords.filter(rec => {
     if (userRole === "owner") return true;
     const meta = getMemberMeta(rec.email);
@@ -427,13 +526,13 @@ export default function AdminPage() {
 
     const timeA = a.startTime || "";
     const timeB = b.startTime || "";
-    return timeB.localeCompare(timeA);
+    if (timeA !== timeB) return timeB.localeCompare(timeA);
+    return a.id.localeCompare(b.id);
   });
 
-  const uniqueDepartmentsForSelect = uniqueDepartments.filter(dept => {
-    if (userRole === "owner") return true;
-    return dept === myDepartment;
-  });
+  const selectableDepartments = userRole === "owner" || departmentsForSelect.length > 0 || !myDepartment
+    ? departmentsForSelect
+    : [myDepartment];
 
   if (isLoading) {
     return <div className="min-h-screen bg-gray-50 flex items-center justify-center font-bold text-gray-400">管理者認証中...</div>;
@@ -494,14 +593,18 @@ export default function AdminPage() {
       </header>
 
       <main className={`${activeTab === "org" ? "max-w-[100%] px-6" : "max-w-6xl mx-auto px-4"} py-4 space-y-4`}>
-        {statusMessage && <div className="bg-emerald-50 text-emerald-800 border border-emerald-100 px-4 py-2.5 rounded-xl font-medium shadow-sm animate-fadeIn">{statusMessage}</div>}
+        {statusMessage && (
+          <div className="fixed top-16 left-1/2 z-[80] -translate-x-1/2 max-w-lg bg-emerald-50 text-emerald-800 border border-emerald-100 px-4 py-2.5 rounded-xl font-medium shadow-sm pointer-events-none">
+            {statusMessage}
+          </div>
+        )}
 
         {(activeTab === "summary" || activeTab === "records") && (
           <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between">
             <div className="flex items-center flex-wrap gap-y-2 gap-x-4">
               <div className="flex items-center space-x-1.5">
                 <span className="font-bold text-gray-400 text-xs">対象月:</span>
-                <select value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} className="bg-gray-50 border border-gray-200 px-2.5 py-1 rounded-lg font-bold text-gray-700 focus:outline-none cursor-pointer text-xs h-8 shadow-sm">
+                <select value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} className="bg-gray-50 border border-gray-200 px-2.5 py-1 rounded-lg font-bold text-gray-700 focus:outline-none cursor-pointer text-xs h-8 w-[105px] shadow-sm">
                   {generateMonthOptions().map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
@@ -532,7 +635,7 @@ export default function AdminPage() {
                         <span className="font-bold text-gray-400 text-[11px]">チーム絞り込み:</span>
                         <select value={filterDepartment} onChange={(e) => setFilterDepartment(e.target.value)} className="bg-gray-50 border border-gray-200 px-2.5 py-1 rounded-lg font-bold text-gray-700 focus:outline-none cursor-pointer text-xs h-8 shadow-sm">
                           {userRole === "owner" && <option value="all">すべてのチームを表示</option>}
-                          {uniqueDepartmentsForSelect.map(dept => (
+                          {selectableDepartments.map(dept => (
                             <option key={dept} value={dept}>{dept}</option>
                           ))}
                         </select>
@@ -546,9 +649,9 @@ export default function AdminPage() {
                 <>
                   <div className="flex items-center space-x-1.5">
                     <span className="font-bold text-gray-400 text-xs">チームフィルター:</span>
-                    <select value={filterRecordDepartment} onChange={(e) => setFilterRecordDepartment(e.target.value)} className="bg-gray-50 border border-gray-200 px-2.5 py-1 rounded-lg font-bold text-gray-700 focus:outline-none cursor-pointer text-xs h-8 shadow-sm">
+                    <select value={filterRecordDepartment} onChange={(e) => setFilterRecordDepartment(e.target.value)} className="bg-gray-50 border border-gray-200 px-2.5 py-1 rounded-lg font-bold text-gray-700 focus:outline-none cursor-pointer text-xs h-8 w-[142px] shadow-sm">
                       {userRole === "owner" && <option value="all">すべてのチームを表示</option>}
-                      {uniqueDepartmentsForSelect.map(dept => (
+                      {selectableDepartments.map(dept => (
                         <option key={dept} value={dept}>{dept}</option>
                       ))}
                     </select>
@@ -556,10 +659,111 @@ export default function AdminPage() {
 
                   <div className="flex items-center space-x-1.5">
                     <span className="font-bold text-gray-400 text-xs">人フィルター:</span>
-                    <select value={filterEmail} onChange={(e) => setFilterEmail(e.target.value)} className="bg-gray-50 border border-gray-200 px-2 py-1 rounded-lg font-bold text-gray-700 focus:outline-none cursor-pointer text-xs h-8 shadow-sm">
-                      <option value="all">全員を表示</option>
-                      {filteredMembers.map(m => <option key={m.email} value={m.email}>{m.name} ({m.email})</option>)}
-                    </select>
+                    <div ref={memberFilterRef} className="relative w-[321px]">
+                      <input
+                        type="text"
+                        value={memberSearchText}
+                        onFocus={() => setIsMemberDropdownOpen(true)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setMemberSearchText(val);
+                          setIsMemberDropdownOpen(true);
+                          setHighlightedMemberIndex(-1);
+                          if (filterEmail !== "all") {
+                            setFilterEmail("all");
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (!isMemberDropdownOpen) {
+                            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                              setIsMemberDropdownOpen(true);
+                            }
+                            return;
+                          }
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            setHighlightedMemberIndex((prev) =>
+                              memberSuggestions.length === 0 ? -1 : (prev + 1) % memberSuggestions.length
+                            );
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            setHighlightedMemberIndex((prev) =>
+                              memberSuggestions.length === 0 ? -1 : prev <= 0 ? memberSuggestions.length - 1 : prev - 1
+                            );
+                          } else if (e.key === "Enter") {
+                            e.preventDefault();
+                            const target =
+                              highlightedMemberIndex >= 0
+                                ? memberSuggestions[highlightedMemberIndex]
+                                : memberSuggestions[0];
+                            if (target) {
+                              handleSelectMemberFilter(target.email, `${target.name} (${target.email})`);
+                            }
+                          } else if (e.key === "Escape") {
+                            setIsMemberDropdownOpen(false);
+                            setHighlightedMemberIndex(-1);
+                          }
+                        }}
+                        placeholder="全員を表示（氏名・メールで検索）"
+                        className="w-full bg-gray-50 border border-gray-200 pl-2.5 pr-7 py-1 rounded-lg font-bold text-gray-700 placeholder:text-gray-400 placeholder:font-medium focus:outline-none focus:border-emerald-400 focus:bg-white text-xs h-8 shadow-sm transition-colors"
+                      />
+                      {(memberSearchText || filterEmail !== "all") && (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectMemberFilter("all", "")}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 rounded cursor-pointer"
+                          title="クリア（全員を表示）"
+                        >
+                          ✕
+                        </button>
+                      )}
+                      {isMemberDropdownOpen && (
+                        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg z-50 max-h-60 overflow-y-auto py-1">
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => handleSelectMemberFilter("all", "")}
+                            className={`w-full text-left px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                              filterEmail === "all" && !normalizedMemberQuery
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "text-gray-600 hover:bg-gray-50"
+                            }`}
+                          >
+                            全員を表示
+                          </button>
+                          {memberSuggestions.length === 0 ? (
+                            <div className="px-3 py-2 text-[11px] text-gray-400 text-center">
+                              該当するメンバーが見つかりません
+                            </div>
+                          ) : (
+                            memberSuggestions.map((m, idx) => {
+                              const isSelected = filterEmail.trim().toLowerCase() === m.email.trim().toLowerCase();
+                              const isHighlighted = idx === highlightedMemberIndex;
+                              return (
+                                <button
+                                  key={m.email}
+                                  type="button"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onMouseEnter={() => setHighlightedMemberIndex(idx)}
+                                  onClick={() => handleSelectMemberFilter(m.email, `${m.name} (${m.email})`)}
+                                  className={`w-full text-left px-3 py-1.5 text-xs transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                                    isHighlighted
+                                      ? "bg-emerald-50 text-emerald-800"
+                                      : isSelected
+                                      ? "bg-emerald-50/60 text-emerald-700"
+                                      : "text-gray-700 hover:bg-gray-50"
+                                  }`}
+                                >
+                                  <span className="font-bold truncate">{m.name}</span>
+                                  <span className="text-[10px] text-gray-400 truncate">{m.email}</span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center space-x-2 border-l border-gray-200 pl-4 animate-fadeIn text-xs font-bold">
@@ -598,6 +802,7 @@ export default function AdminPage() {
             handleDeleteRecord={handleDeleteRecord} 
             members={filteredMembers}
             loadAllData={loadAllData}
+            onLeaderVerifiedChange={handleLeaderVerifiedChange}
             setStatusMessage={setStatusMessage}
           />
         )}
@@ -614,14 +819,16 @@ export default function AdminPage() {
             handleSaveDepartment={handleSaveDepartment}
             accountRequests={userRole === "owner" ? accountRequests : []}
             myRole={userRole}
-            uniqueDepartments={uniqueDepartments} 
+            departmentMaster={departmentMaster}
+            onAddDepartment={handleAddDepartment}
+            onDeleteDepartment={handleDeleteDepartment}
           />
         )}
 
         {activeTab === "org" && (userRole === "owner" || (userRole === "admin" && adminAllowedTabs.includes("org"))) && (
           <TabOrgChart 
             members={filteredMembers}
-            uniqueDepartments={uniqueDepartments}
+            uniqueDepartments={departmentMaster}
           />
         )}
 
@@ -635,7 +842,6 @@ export default function AdminPage() {
 
         {userRole === "owner" && activeTab === "notifications" && (
           <TabNotifications 
-            uniqueDepartments={uniqueDepartments} 
             setStatusMessage={setStatusMessage} 
           />
         )}
